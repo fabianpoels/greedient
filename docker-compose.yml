@@ -1,0 +1,173 @@
+name: greedient
+
+# =============================================================================
+# Full development stack.
+# VS Code attaches to the 'backend' service via devcontainer (Option B).
+# All services start together — no separate infrastructure compose file needed.
+# =============================================================================
+
+services:
+
+  # ---------------------------------------------------------------------------
+  # backend — Python / FastAPI application
+  # Source is volume-mounted for hot reload. uv sync runs in postCreateCommand.
+  # ---------------------------------------------------------------------------
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.dev
+    volumes:
+      - .:/workspace:cached              # mount full monorepo
+      - uv_cache:/root/.cache/uv         # persist uv download cache across rebuilds
+      - venv:/opt/venv                   # persist venv across container restarts
+    working_dir: /workspace/backend
+    environment:
+      APP_ENV: development
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-greedient}:${POSTGRES_PASSWORD:?}@timescaledb:5432/${POSTGRES_DB:-greedient}
+      REDIS_URL: redis://redis:6379/0
+      TEMPORAL_HOST: temporal:7233
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+    # Keep container running even without a process — VS Code attaches here
+    command: sleep infinity
+
+  # ---------------------------------------------------------------------------
+  # frontend — React 18 + Vite dev server
+  # ---------------------------------------------------------------------------
+  frontend:
+    image: node:22-slim
+    volumes:
+      - ./frontend:/workspace/frontend:cached
+      - yarn_cache:/usr/local/share/.cache/yarn
+    working_dir: /workspace/frontend
+    environment:
+      VITE_API_URL: http://localhost:8000
+      VITE_WS_URL: ws://localhost:8000
+    ports:
+      - "3000:3000"
+    command: sh -c "corepack enable && corepack prepare yarn@stable --activate && yarn install && yarn dev --host"
+
+  # ---------------------------------------------------------------------------
+  # temporal-worker — Temporal workflow/activity worker
+  # Same image as backend, different entrypoint
+  # ---------------------------------------------------------------------------
+  temporal-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.dev
+    volumes:
+      - .:/workspace:cached
+      - uv_cache:/root/.cache/uv
+      - venv:/opt/venv
+    working_dir: /workspace
+    environment:
+      APP_ENV: development
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-greedient}:${POSTGRES_PASSWORD:?}@timescaledb:5432/${POSTGRES_DB:-greedient}
+      REDIS_URL: redis://redis:6379/0
+      TEMPORAL_HOST: temporal:7233
+    env_file:
+      - .env
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    command: sleep infinity     # replaced with: uv run python temporal/worker.py once implemented
+
+  # ---------------------------------------------------------------------------
+  # TimescaleDB — primary database (Postgres + time-series extension)
+  # ---------------------------------------------------------------------------
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-greedient}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-greedient}
+    ports:
+      - "5432:5432"
+    volumes:
+      - timescaledb_data:/var/lib/postgresql/data
+      - ./infra/timescaledb/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-greedient}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  # Redis — cache + pub/sub
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server /etc/redis/redis.conf
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+      - ./infra/redis/redis.conf:/etc/redis/redis.conf:ro
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ---------------------------------------------------------------------------
+  # Temporal — workflow engine
+  # Uses the same TimescaleDB instance (creates its own 'temporal' databases)
+  # ---------------------------------------------------------------------------
+  temporal:
+    image: temporalio/auto-setup:latest
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      DB: postgres12
+      DB_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-greedient}
+      POSTGRES_PWD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_SEEDS: timescaledb
+    ports:
+      - "7233:7233"
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+  # ---------------------------------------------------------------------------
+  # Temporal UI — workflow inspection and debugging
+  # ---------------------------------------------------------------------------
+  temporal-ui:
+    image: temporalio/ui:latest
+    restart: unless-stopped
+    depends_on:
+      temporal:
+        condition: service_healthy
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_CORS_ORIGINS: http://localhost:3000
+    ports:
+      - "8080:8080"
+
+volumes:
+  timescaledb_data:
+  redis_data:
+  uv_cache:
+  venv:
+  yarn_cache:

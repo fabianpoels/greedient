@@ -1,0 +1,74 @@
+{
+    "name": "Greedient",
+    // Point at the root docker-compose — VS Code attaches to the backend service
+    "dockerComposeFile": "../docker-compose.yml",
+    "service": "backend",
+    "workspaceFolder": "/workspace",
+    // Bring up the full stack when the devcontainer starts
+    "runServices": [
+        "backend",
+        "frontend",
+        "temporal-worker",
+        "timescaledb",
+        "redis",
+        "temporal",
+        "temporal-ui"
+    ],
+    // Forward all service ports to the host so browser tools work normally
+    "forwardPorts": [
+        8000, // FastAPI backend
+        3000, // Vite frontend
+        5432, // TimescaleDB
+        6379, // Redis
+        7233, // Temporal gRPC
+        8080 // Temporal UI
+    ],
+    "portsAttributes": {
+        "8000": {
+            "label": "Backend API"
+        },
+        "3000": {
+            "label": "Frontend"
+        },
+        "8080": {
+            "label": "Temporal UI"
+        }
+    },
+    "customizations": {
+        "vscode": {
+            "extensions": [
+                // Claude Code — primary agentic coding tool
+                "anthropic.claude-code",
+                // Python
+                "ms-python.python",
+                "ms-python.vscode-pylance",
+                "charliermarsh.ruff",
+                // Frontend (editing frontend/ from inside the backend container)
+                "bradlc.vscode-tailwindcss",
+                "esbenp.prettier-vscode",
+                "dbaeumer.vscode-eslint"
+            ],
+            "settings": {
+                "python.defaultInterpreterPath": "/opt/venv/bin/python",
+                "editor.formatOnSave": true,
+                "editor.rulers": [
+                    88
+                ],
+                "[python]": {
+                    "editor.defaultFormatter": "charliermarsh.ruff"
+                },
+                "[typescript]": {
+                    "editor.defaultFormatter": "esbenp.prettier-vscode"
+                },
+                "[typescriptreact]": {
+                    "editor.defaultFormatter": "esbenp.prettier-vscode"
+                }
+            }
+        }
+    },
+    // Runs inside the backend container after it first starts.
+    // Installs project dependencies into /opt/venv via uv.
+    // Only meaningful once backend/pyproject.toml exists.
+    "postCreateCommand": "[ -f backend/pyproject.toml ] && cd backend && uv sync || echo 'No pyproject.toml yet — run uv sync after project is scaffolded'",
+    "remoteUser": "root"
+}
